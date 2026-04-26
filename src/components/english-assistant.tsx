@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Mic, MicOff, Send, Sparkles, Copy, Check, Trash2, Loader2, Lightbulb, Languages, Wand2 } from "lucide-react";
+import { Mic, MicOff, Send, Sparkles, Copy, Check, Trash2, Loader2, Lightbulb, Languages, Wand2, BookOpen, ArrowRightLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
@@ -15,7 +15,10 @@ type HistoryItem = {
   input: string;
   result: CorrectionResult;
   ts: number;
+  mode?: Mode;
 };
+
+type Mode = "correct" | "translate";
 
 const STORAGE_KEY = "mea_history_v1";
 
@@ -38,6 +41,43 @@ function getSpeechRecognition(): (new () => SR) | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
+function normalizeTranscript(value: string) {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function mergeTranscriptParts(parts: string[]) {
+  let merged = "";
+
+  for (const rawPart of parts) {
+    const part = normalizeTranscript(rawPart);
+    if (!part) continue;
+    if (!merged) {
+      merged = part;
+      continue;
+    }
+    if (merged === part || merged.endsWith(part) || merged.includes(part)) {
+      continue;
+    }
+    if (part.startsWith(merged)) {
+      merged = part;
+      continue;
+    }
+
+    let overlap = 0;
+    const maxOverlap = Math.min(merged.length, part.length);
+    for (let i = maxOverlap; i > 0; i--) {
+      if (merged.slice(-i) === part.slice(0, i)) {
+        overlap = i;
+        break;
+      }
+    }
+
+    merged = overlap > 0 ? `${merged}${part.slice(overlap)}` : `${merged} ${part}`;
+  }
+
+  return normalizeTranscript(merged);
+}
+
 export function EnglishAssistant() {
   const correct = useServerFn(correctSentence);
   const [text, setText] = useState("");
@@ -46,8 +86,10 @@ export function EnglishAssistant() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [listening, setListening] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<Mode>("correct");
   const recognitionRef = useRef<SR | null>(null);
   const finalTextRef = useRef<string>("");
+  const transcriptRef = useRef<string>("");
 
   // Load history
   useEffect(() => {
@@ -73,10 +115,10 @@ export function EnglishAssistant() {
     setLoading(true);
     setResult(null);
     try {
-      const res = await correct({ data: { sentence: value } });
+      const res = await correct({ data: { sentence: value, mode } });
       setResult(res);
       setHistory((prev) => [
-        { id: crypto.randomUUID(), input: value, result: res, ts: Date.now() },
+        { id: crypto.randomUUID(), input: value, result: res, ts: Date.now(), mode },
         ...prev,
       ].slice(0, 20));
     } catch (e) {
@@ -98,18 +140,29 @@ export function EnglishAssistant() {
       return;
     }
     const rec = new SRClass();
-    rec.lang = "en-IN";
+    rec.lang = mode === "translate" ? "hi-IN" : "en-IN";
     rec.interimResults = true;
-    rec.continuous = true;
+    rec.continuous = false;
     finalTextRef.current = "";
+    transcriptRef.current = "";
     rec.onresult = (e: any) => {
-      let interim = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) finalTextRef.current += t;
-        else interim += t;
+      const finalParts: string[] = [];
+      const interimParts: string[] = [];
+
+      for (let i = 0; i < e.results.length; i++) {
+        const transcript = e.results[i][0]?.transcript;
+        if (!transcript) continue;
+        if (e.results[i].isFinal) finalParts.push(transcript);
+        else interimParts.push(transcript);
       }
-      setText((finalTextRef.current + interim).trim());
+
+      const finalText = mergeTranscriptParts(finalParts);
+      const interim = mergeTranscriptParts(interimParts);
+      const fullTranscript = mergeTranscriptParts([finalText, interim]);
+
+      finalTextRef.current = finalText;
+      transcriptRef.current = fullTranscript;
+      setText(fullTranscript);
     };
     rec.onerror = (e: any) => {
       const code = e?.error || "unknown";
@@ -131,7 +184,7 @@ export function EnglishAssistant() {
     };
     rec.onend = () => {
       setListening(false);
-      const final = finalTextRef.current.trim();
+      const final = (finalTextRef.current || transcriptRef.current).trim();
       if (final) {
         handleSubmit(final);
       }
@@ -182,10 +235,44 @@ export function EnglishAssistant() {
           className="border-border/60 p-4 sm:p-6"
           style={{ boxShadow: "var(--shadow-card)" }}
         >
+          {/* Mode Toggle */}
+          <div className="mb-3 flex items-center gap-1 rounded-full bg-muted/60 p-1 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setMode("correct")}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-2 transition ${
+                mode === "correct"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              aria-pressed={mode === "correct"}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Correct English
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("translate")}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-2 transition ${
+                mode === "translate"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              aria-pressed={mode === "translate"}
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              Hindi/Hinglish → English
+            </button>
+          </div>
+
           <Textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Type or speak a sentence in English…  e.g. 'I am going to market for buy vegetables.'"
+            placeholder={
+              mode === "translate"
+                ? "Type or speak in Hindi/Hinglish…  e.g. 'Mujhe kal market jana hai' or 'मुझे कल मार्केट जाना है'"
+                : "Type or speak a sentence in English…  e.g. 'I am going to market for buy vegetables.'"
+            }
             className="min-h-[110px] resize-none border-0 bg-transparent text-base shadow-none focus-visible:ring-0"
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) handleSubmit();
@@ -213,12 +300,12 @@ export function EnglishAssistant() {
                 {loading ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Correcting…
+                    {mode === "translate" ? "Translating…" : "Correcting…"}
                   </>
                 ) : (
                   <>
                     <Send className="mr-2 h-4 w-4" />
-                    Correct
+                    {mode === "translate" ? "Translate" : "Correct"}
                   </>
                 )}
               </Button>
@@ -340,6 +427,7 @@ export function EnglishAssistant() {
                     onClick={() => {
                       setText(h.input);
                       setResult(h.result);
+                      if (h.mode) setMode(h.mode);
                       window.scrollTo({ top: 0, behavior: "smooth" });
                     }}
                     className="w-full rounded-lg border border-border/60 bg-card p-3 text-left text-sm transition hover:border-primary/40 hover:bg-muted/40"
@@ -356,7 +444,7 @@ export function EnglishAssistant() {
         )}
 
         <footer className="mt-12 text-center text-xs text-muted-foreground">
-          Built for daily English practice • Powered by Lovable AI
+          Built for daily English practice • All Rights Reserved By Kunal Bairwa
         </footer>
       </div>
     </div>
